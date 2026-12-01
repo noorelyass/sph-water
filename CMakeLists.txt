@@ -41,3 +41,10 @@ add_executable(sph_water
 )
 target_link_libraries(sph_water PRIVATE sph_core raylib)
 target_compile_options(sph_water PRIVATE -Wall -Wextra -Wpedantic)
+
+# ---- Tests -------------------------------------------------------------------
+enable_testing()
+add_executable(sph_tests tests/test_main.cpp)
+target_link_libraries(sph_tests PRIVATE sph_core)
+target_compile_options(sph_tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME sph_tests COMMAND sph_tests)

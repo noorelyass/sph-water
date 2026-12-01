@@ -125,6 +125,52 @@ void testDamBreakSettlesNearRestDensity() {
     CHECK_NEAR(meanDensity, p.restDensity, 0.10 * p.restDensity);
 }
 
+void testSubstepsFollowCfl() {
+    // Default stiffness keeps the configured 4 substeps; stiffer water must
+    // get more so that subDt <= lambda * h / sqrt(k).
+    Simulation sim;
+    sim.step(1.0f / 120.0f);
+    CHECK(sim.lastSubsteps() == 4);
+
+    sim.setStiffness(2000.0f);
+    sim.step(1.0f / 120.0f);
+    const SimParams& p = sim.params();
+    const float subDt = (1.0f / 120.0f) / sim.lastSubsteps();
+    CHECK(subDt <= p.cflFactor * p.smoothingRadius / std::sqrt(p.stiffness));
+    CHECK(sim.lastSubsteps() > 4);
+}
+
+void testPourRespectsCapAndSpacing() {
+    // Pour into empty air for a long time: count must stop at the cap, and
+    // no two particles may ever be spawned on top of each other.
+    Simulation sim;
+    UserInput in;
+    in.pouring = true;
+    in.pourPos = {1.8f, 1.2f};
+    sim.setInput(in);
+    for (int i = 0; i < 10 * 120; ++i) sim.step(1.0f / 120.0f);
+
+    CHECK(static_cast<int>(sim.particles().size()) == sim.params().maxParticles);
+
+    float maxSpeed = 0.0f;
+    for (const Particle& q : sim.particles()) maxSpeed = std::fmax(maxSpeed, length(q.vel));
+    std::printf("  after pouring to cap: maxSpeed=%.2f m/s\n", maxSpeed);
+    CHECK(maxSpeed < sim.params().maxSpeed);  // no pressure explosion
+}
+
+void testHighStiffnessStaysStable() {
+    // Max stiffness from the live controls must not blow up.
+    Simulation sim;
+    sim.setStiffness(2000.0f);
+    for (int i = 0; i < 4 * 120; ++i) sim.step(1.0f / 120.0f);
+    int clamped = 0;
+    for (const Particle& q : sim.particles()) {
+        if (length(q.vel) > 0.99f * sim.params().maxSpeed) ++clamped;
+    }
+    std::printf("  k=2000: %d particles at the speed clamp\n", clamped);
+    CHECK(clamped < 5);
+}
+
 }  // namespace
 
 int main() {
@@ -135,6 +181,9 @@ int main() {
         {"spiky gradient matches finite difference", testSpikyGradientMatchesFiniteDifference},
         {"spiky gradient points toward neighbour", testSpikyGradientPointsTowardNeighbour},
         {"dam break settles near rest density", testDamBreakSettlesNearRestDensity},
+        {"substeps follow CFL", testSubstepsFollowCfl},
+        {"pour respects cap and spacing", testPourRespectsCapAndSpacing},
+        {"high stiffness stays stable", testHighStiffnessStaysStable},
     };
     for (const auto& t : tests) {
         const int before = g_failures;

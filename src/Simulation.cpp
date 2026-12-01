@@ -1,6 +1,7 @@
 #include "Simulation.h"
 
 #include <algorithm>
+#include <cmath>
 #include <random>
 
 Simulation::Simulation(SimParams params)
@@ -72,10 +73,23 @@ void Simulation::spawnBlock(Vec2 bottomLeft, int cols, int rows, float spacing) 
     }
 }
 
+// How many substeps does a step of length dt need to stay stable?
+// CFL condition for weakly compressible SPH: subDt <= lambda * h / c, with
+// speed of sound c = sqrt(k) for our linear equation of state. So stiffer
+// water automatically gets more (smaller) substeps instead of exploding.
+int Simulation::substepsFor(float dt) const {
+    const float c = std::sqrt(params_.stiffness);
+    const float maxSubDt = params_.cflFactor * params_.smoothingRadius / c;
+    const int cflSubsteps = static_cast<int>(std::ceil(dt / maxSubDt));
+    return std::max({1, params_.substeps, cflSubsteps});
+}
+
 void Simulation::step(float dt) {
-    const int substeps = params_.substeps > 0 ? params_.substeps : 1;
+    const int substeps = substepsFor(dt);
+    lastSubsteps_ = substeps;
     const float subDt = dt / static_cast<float>(substeps);
     for (int i = 0; i < substeps; ++i) {
+        emitPour(subDt);
         computeDensityPressure();
         computeAccelerations();
         integrate(subDt);
@@ -85,6 +99,62 @@ void Simulation::step(float dt) {
 
 void Simulation::flipGravity() {
     params_.gravity = -params_.gravity;
+}
+
+void Simulation::setViscosity(float mu) {
+    // Below ~0.25 the fluid "boils" (see SimParams::viscosity); above ~50 it
+    // behaves like syrup. Explicit viscosity is stable far beyond 50 at our
+    // dt (limit ~ 0.125 h^2 rho0 / mu ~= 0.016 s at mu = 50), so the range is
+    // about looks, not stability.
+    params_.viscosity = std::clamp(mu, 0.25f, 50.0f);
+}
+
+void Simulation::setStiffness(float k) {
+    // Low k: very squishy, the pool visibly compresses. High k: costs more
+    // substeps (CFL); 2000 -> c ~= 45 m/s -> 12 substeps, ~3x the default cost.
+    params_.stiffness = std::clamp(k, 50.0f, 2000.0f);
+}
+
+// Pour: emit a short row of particles at the cursor, moving along gravity.
+// Runs on the substep clock so the emission rate doesn't depend on FPS.
+void Simulation::emitPour(float dt) {
+    if (!input_.pouring) {
+        pourTimer_ = 0.0f;
+        return;
+    }
+    pourTimer_ += dt;
+    if (pourTimer_ < params_.pourInterval) return;
+    pourTimer_ -= params_.pourInterval;
+
+    const float s = params_.particleSpacing;
+    const float r = params_.particleRadius;
+    const float g = length(params_.gravity);
+    const Vec2 down = g > 0.0f ? params_.gravity / g : Vec2{0.0f, -1.0f};
+    const Vec2 across{-down.y, down.x};  // perpendicular to gravity
+
+    for (int k = 0; k < params_.pourWidth; ++k) {
+        if (static_cast<int>(particles_.size()) >= params_.maxParticles) return;
+
+        const float offset = (k - 0.5f * (params_.pourWidth - 1)) * s;
+        Vec2 pos = input_.pourPos + across * offset;
+        pos.x = std::clamp(pos.x, r, params_.worldWidth - r);
+        pos.y = std::clamp(pos.y, r, params_.worldHeight - r);
+
+        // Never spawn on top of an existing particle: two particles much
+        // closer than the rest spacing give a huge density spike, and the
+        // resulting pressure kick launches them across the box.
+        const float minDistSq = (0.9f * s) * (0.9f * s);
+        bool blocked = false;
+        for (const Particle& q : particles_) {
+            if (lengthSq(q.pos - pos) < minDistSq) { blocked = true; break; }
+        }
+        if (blocked) continue;
+
+        Particle p;
+        p.pos = pos;
+        p.vel = down * params_.pourSpeed;
+        particles_.push_back(p);
+    }
 }
 
 // Density: rho_i = sum_j m * W_poly6(|x_i - x_j|)
@@ -180,6 +250,24 @@ void Simulation::computeAccelerations() {
 
         // Force per unit area -> acceleration: divide by i's density.
         pi.accel = (pressureAccel + viscosityAccel * mu) / pi.density + params_.gravity;
+
+        // Mouse push (right drag). Not physics, a user-applied body force:
+        //  * drag toward the mouse velocity, like a paddle moving through the
+        //    water. Because it relaxes v toward a target rather than adding a
+        //    fixed force, it cannot pump in unbounded energy.
+        //  * outward repulsion, so a stationary cursor still parts the water.
+        // Both fade linearly from full strength at the cursor to 0 at the edge.
+        if (input_.pushing) {
+            const Vec2 fromMouse = pi.pos - input_.pushPos;
+            const float d = length(fromMouse);
+            if (d < params_.pushRadius) {
+                const float falloff = 1.0f - d / params_.pushRadius;
+                pi.accel += (input_.pushVel - pi.vel) * (params_.pushDragRate * falloff);
+                if (d > 1e-6f) {
+                    pi.accel += fromMouse / d * (params_.pushRepulsion * falloff);
+                }
+            }
+        }
     }
 }
 

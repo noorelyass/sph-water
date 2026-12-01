@@ -18,6 +18,14 @@ Vector2 Renderer::worldToScreen(Vec2 world) const {
     return {origin_.x + world.x * scale_, origin_.y - world.y * scale_};
 }
 
+Vec2 Renderer::screenToWorld(Vector2 screen) const {
+    return {(screen.x - origin_.x) / scale_, (origin_.y - screen.y) / scale_};
+}
+
+void Renderer::drawPushIndicator(Vec2 worldPos, float radius) const {
+    DrawCircleLinesV(worldToScreen(worldPos), worldToScreenLength(radius), Fade(RAYWHITE, 0.5f));
+}
+
 void Renderer::drawDebug(const Simulation& sim) const {
     // Container outline.
     const Vector2 topLeft = worldToScreen({0.0f, worldHeight_});
@@ -41,15 +49,20 @@ void Renderer::drawOverlay(const FrameStats& stats) const {
     constexpr int x = 10;
     constexpr int fontSize = 18;
     constexpr int lineH = 22;
+    constexpr int lines = 7;
     int y = 10;
 
-    DrawRectangle(5, 5, 260, 4 * lineH + 10, Fade(BLACK, 0.6f));
-    DrawText(TextFormat("Particles: %d", stats.particleCount), x, y, fontSize, RAYWHITE); y += lineH;
+    DrawRectangle(5, 5, 290, lines * lineH + 10, Fade(BLACK, 0.6f));
+    DrawText(TextFormat("Particles: %d / %d", stats.particleCount, stats.maxParticles), x, y, fontSize, RAYWHITE); y += lineH;
     DrawText(TextFormat("FPS: %d", stats.fps), x, y, fontSize, RAYWHITE); y += lineH;
     DrawText(TextFormat("Sim step: %.3f ms", stats.stepMs), x, y, fontSize, RAYWHITE); y += lineH;
+    DrawText(TextFormat("Substeps: %d", stats.substeps), x, y, fontSize, RAYWHITE); y += lineH;
+    DrawText(TextFormat("Viscosity [ ]: %.2f", stats.viscosity), x, y, fontSize, RAYWHITE); y += lineH;
+    DrawText(TextFormat("Stiffness - =: %.0f", stats.stiffness), x, y, fontSize, RAYWHITE); y += lineH;
     DrawText(TextFormat("Gravity: %s%s", stats.gravityDown ? "down" : "up",
                         stats.paused ? "   [PAUSED]" : ""),
              x, y, fontSize, RAYWHITE);
 
-    DrawText("R reset   G gravity   Space pause", x, GetScreenHeight() - 26, fontSize, GRAY);
+    DrawText("LMB pour   RMB drag push   R reset   G gravity   Space pause",
+             x, GetScreenHeight() - 26, fontSize, GRAY);
 }

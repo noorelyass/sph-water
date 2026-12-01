@@ -80,11 +80,53 @@ struct SimParams {
     // it only catches pressure blow-ups.
     float maxSpeed = 8.0f;
 
-    // Each fixed 1/120 s step is split into this many substeps. 4 gives a
-    // 1/480 s substep, which satisfies the CFL limit above.
+    // MINIMUM substeps per fixed step. The actual count is
+    // max(substeps, CFL-required count), recomputed every step from the
+    // current stiffness, so raising k live stays stable (see step()).
+    // At the default k = 200 the CFL count is also 4, giving a 1/480 s substep.
     int substeps = 4;
 
+    // CFL safety factor lambda in dt <= lambda * h / c. 0.4 is a common
+    // conservative choice for weakly compressible SPH.
+    float cflFactor = 0.4f;
+
+    // Hard cap on particle count. With the brute-force O(N^2) neighbour
+    // search, ~1000 particles is where the physics stops keeping up with
+    // real time on a laptop; milestone 4's grid lifts this.
+    int maxParticles = 1000;
+
+    // ---- Mouse interaction ----
+    // Pour: particles are emitted every pourInterval seconds, in a short
+    // row of pourWidth particles, moving at pourSpeed in the gravity
+    // direction. 3 particles / 25 ms = 120 particles/s: a visible stream
+    // that fills the remaining budget in a few seconds.
+    float pourInterval = 0.025f;
+    int pourWidth = 3;
+    float pourSpeed = 1.5f;
+
+    // Push: particles within pushRadius of the cursor are pulled toward the
+    // mouse's velocity at pushDragRate (1/s, i.e. they reach ~63% of the
+    // mouse velocity in 1/25 s) and pushed outward by up to pushRepulsion
+    // (m/s^2). Repulsion > g, so holding the mouse still digs a hole.
+    // Both fall off linearly to zero at the edge of the radius.
+    float pushRadius = 0.25f;
+    float pushDragRate = 25.0f;
+    float pushRepulsion = 40.0f;
+
     float particleMass() const { return restDensity * particleSpacing * particleSpacing; }
+};
+
+// What the user is doing this frame, in world units. The app writes it; the
+// simulation reads it inside step(), so emission/forces happen on the fixed
+// timestep (deterministic, independent of frame rate).
+struct UserInput {
+    bool pouring = false;
+    Vec2 pourPos;
+
+    bool pushing = false;
+    Vec2 pushPos;
+    Vec2 pushVel;  // mouse velocity, m/s
+
 };
 
 class Simulation {
@@ -100,6 +142,15 @@ public:
     // Flip gravity between down and up.
     void flipGravity();
 
+    void setInput(const UserInput& input) { input_ = input; }
+
+    // Live tuning. Values are clamped to ranges that stay stable.
+    void setViscosity(float mu);
+    void setStiffness(float k);
+
+    // Substeps used by the most recent step() (for the overlay).
+    int lastSubsteps() const { return lastSubsteps_; }
+
     const std::vector<Particle>& particles() const { return particles_; }
     const std::vector<Vec2>& boundaryParticles() const { return boundary_; }
     const SimParams& params() const { return params_; }
@@ -113,6 +164,8 @@ private:
 
     void spawnBlock(Vec2 bottomLeft, int cols, int rows, float spacing);
     void buildBoundary();
+    void emitPour(float dt);
+    int substepsFor(float dt) const;
 
     SimParams params_;
     Vec2 initialGravity_;
@@ -123,4 +176,8 @@ private:
     // (Akinci et al. 2012, "Versatile Rigid-Fluid Coupling for Incompressible
     // SPH"). They take part in density and pressure but never move.
     std::vector<Vec2> boundary_;
+
+    UserInput input_;
+    float pourTimer_ = 0.0f;
+    int lastSubsteps_ = 0;
 };
